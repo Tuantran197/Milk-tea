@@ -1,22 +1,127 @@
 --!strict
--- Dữ liệu người chơi: tiền và các máy đã sở hữu.
+-- Dữ liệu người chơi: tiền, món đã mua, số lần rebirth. Lưu bằng DataStore.
 --
--- TUẦN 1: chỉ giữ trong bộ nhớ, thoát game là mất.
--- TUẦN 2: thêm lưu/tải DataStore và tự lưu mỗi 60 giây (giữ nguyên các hàm bên dưới).
+-- - Tải khi vào game (thử lại tối đa 3 lần). Tải lỗi thì vẫn cho chơi nhưng KHÔNG lưu,
+--   để không ghi đè dữ liệu cũ bằng dữ liệu trống.
+-- - Tự lưu mỗi 60 giây, lưu khi thoát và khi server tắt.
+-- - Trong Studio cần bật Game Settings > Security > Enable Studio Access to API Services,
+--   nếu không sẽ chơi không lưu (có cảnh báo trong Output).
 
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
-local Machines = require(ReplicatedStorage.Shared.Config.Machines)
+local Purchases = require(ReplicatedStorage.Shared.Config.Purchases)
 local Settings = require(ReplicatedStorage.Shared.Config.Settings)
+
+-- Đổi tên store sẽ làm mọi người chơi về 0, chỉ đổi khi thật sự muốn xóa dữ liệu
+local STORE_NAME = "PlayerData_v1"
+local AUTOSAVE_INTERVAL = 60
+local MAX_RETRIES = 3
 
 export type Profile = {
 	money: number,
-	ownedMachines: { [string]: boolean },
+	owned: { [string]: boolean },
+	rebirths: number,
+	-- false nếu tải lỗi: không được lưu đè
+	canSave: boolean,
+	dirty: boolean,
+}
+
+type SavedData = {
+	v: number,
+	money: number,
+	owned: { string },
+	rebirths: number,
 }
 
 local DataService = {}
 
 local profiles: { [Player]: Profile } = {}
+local moneyChangedCallbacks: { (Player, number, number) -> () } = {}
+
+local store: DataStore? = nil
+do
+	local ok, result = pcall(function()
+		return DataStoreService:GetDataStore(STORE_NAME)
+	end)
+	if ok then
+		store = result
+	else
+		warn("[DataService] Không mở được DataStore, chơi không lưu:", result)
+	end
+end
+
+local function keyFor(player: Player): string
+	return "player_" .. player.UserId
+end
+
+local function withRetries<T>(action: () -> T): (boolean, T | string)
+	local lastError: any = nil
+	for attempt = 1, MAX_RETRIES do
+		local ok, result = pcall(action)
+		if ok then
+			return true, result
+		end
+		lastError = result
+		if attempt < MAX_RETRIES then
+			task.wait(attempt * 2)
+		end
+	end
+	return false, tostring(lastError)
+end
+
+local function newProfile(): Profile
+	local owned: { [string]: boolean } = {}
+	-- Món miễn phí (giá 0) có sẵn
+	for _, purchase in Purchases.List do
+		if purchase.price == 0 then
+			owned[purchase.id] = true
+		end
+	end
+	return {
+		money = Settings.StartingMoney,
+		owned = owned,
+		rebirths = 0,
+		canSave = true,
+		dirty = false,
+	}
+end
+
+local function applySaved(profile: Profile, saved: any)
+	if type(saved) ~= "table" then
+		return
+	end
+	if type(saved.money) == "number" and saved.money == saved.money then
+		profile.money = math.max(0, saved.money)
+	end
+	if type(saved.rebirths) == "number" then
+		profile.rebirths = math.max(0, math.floor(saved.rebirths))
+	end
+	if type(saved.owned) == "table" then
+		for _, id in saved.owned do
+			-- Bỏ qua món đã bị xóa khỏi config
+			if type(id) == "string" and Purchases.get(id) then
+				profile.owned[id] = true
+			end
+		end
+	end
+end
+
+local function serialize(profile: Profile): SavedData
+	local owned = {}
+	for id in profile.owned do
+		table.insert(owned, id)
+	end
+	table.sort(owned)
+	return {
+		v = 1,
+		money = profile.money,
+		owned = owned,
+		rebirths = profile.rebirths,
+	}
+end
 
 local function createLeaderstats(player: Player, profile: Profile)
 	local leaderstats = Instance.new("Folder")
@@ -30,7 +135,9 @@ local function createLeaderstats(player: Player, profile: Profile)
 	leaderstats.Parent = player
 end
 
-local function updateLeaderstats(player: Player, profile: Profile)
+-- Đẩy số tiền ra leaderstats và thuộc tính "Money" (HUD đọc thuộc tính này)
+local function publishMoney(player: Player, profile: Profile)
+	player:SetAttribute("Money", profile.money)
 	local leaderstats = player:FindFirstChild("leaderstats")
 	local money = leaderstats and leaderstats:FindFirstChild("Tiền")
 	if money and money:IsA("NumberValue") then
@@ -38,33 +145,69 @@ local function updateLeaderstats(player: Player, profile: Profile)
 	end
 end
 
-local function newProfile(): Profile
-	local owned: { [string]: boolean } = {}
-	-- Máy miễn phí (giá 0) có sẵn khi vào game
-	for _, machine in Machines.List do
-		if machine.price == 0 then
-			owned[machine.id] = true
-		end
+local function save(player: Player, profile: Profile): boolean
+	if not profile.canSave or not store then
+		return false
 	end
-	return {
-		money = Settings.StartingMoney,
-		ownedMachines = owned,
-	}
+	local data = serialize(profile)
+	local dataStore = store :: DataStore
+	local ok, err = withRetries(function()
+		dataStore:UpdateAsync(keyFor(player), function(_old)
+			return data
+		end)
+		return true
+	end)
+	if ok then
+		profile.dirty = false
+	else
+		warn(`[DataService] Lưu dữ liệu {player.Name} thất bại:`, err)
+	end
+	return ok
 end
 
--- Gọi khi người chơi vào game (Main.server gọi trước PlotService)
-function DataService.loadPlayer(player: Player)
+-- Tải dữ liệu (có thể chờ vài giây). Trả về false nếu người chơi đã thoát trong lúc tải.
+function DataService.loadPlayer(player: Player): boolean
 	if profiles[player] then
-		return
+		return true
 	end
 	local profile = newProfile()
+
+	if store then
+		local dataStore = store :: DataStore
+		local ok, result = withRetries(function()
+			return dataStore:GetAsync(keyFor(player))
+		end)
+		if ok then
+			applySaved(profile, result)
+		else
+			profile.canSave = false
+			warn(
+				`[DataService] Tải dữ liệu {player.Name} thất bại, phiên này không lưu:`,
+				result
+			)
+		end
+	else
+		profile.canSave = false
+	end
+
+	if player.Parent ~= Players then
+		return false
+	end
 	profiles[player] = profile
 	createLeaderstats(player, profile)
+	publishMoney(player, profile)
+	player:SetAttribute("Rebirths", profile.rebirths)
+	return true
 end
 
--- Gọi khi người chơi thoát (tuần 2: lưu DataStore ở đây)
+-- Gọi khi người chơi thoát: lưu lần cuối rồi bỏ khỏi bộ nhớ
 function DataService.unloadPlayer(player: Player)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
 	profiles[player] = nil
+	save(player, profile)
 end
 
 function DataService.getProfile(player: Player): Profile?
@@ -78,23 +221,76 @@ end
 
 function DataService.addMoney(player: Player, amount: number)
 	local profile = profiles[player]
-	if not profile or amount ~= amount or amount == math.huge then
+	if not profile or amount ~= amount or math.abs(amount) == math.huge then
 		return
 	end
+	local before = profile.money
 	profile.money = math.max(0, profile.money + amount)
-	updateLeaderstats(player, profile)
-end
-
-function DataService.ownsMachine(player: Player, machineId: string): boolean
-	local profile = profiles[player]
-	return profile ~= nil and profile.ownedMachines[machineId] == true
-end
-
-function DataService.giveMachine(player: Player, machineId: string)
-	local profile = profiles[player]
-	if profile and Machines.get(machineId) then
-		profile.ownedMachines[machineId] = true
+	profile.dirty = true
+	publishMoney(player, profile)
+	for _, callback in moneyChangedCallbacks do
+		task.spawn(callback, player, profile.money, before)
 	end
+end
+
+-- Trừ tiền nếu đủ. Trả về true nếu đã trừ.
+function DataService.trySpend(player: Player, amount: number): boolean
+	local profile = profiles[player]
+	if not profile or amount < 0 or profile.money < amount then
+		return false
+	end
+	DataService.addMoney(player, -amount)
+	return true
+end
+
+function DataService.owns(player: Player, id: string): boolean
+	local profile = profiles[player]
+	return profile ~= nil and profile.owned[id] == true
+end
+
+function DataService.give(player: Player, id: string)
+	local profile = profiles[player]
+	if profile and Purchases.get(id) then
+		profile.owned[id] = true
+		profile.dirty = true
+	end
+end
+
+function DataService.onMoneyChanged(callback: (player: Player, money: number, before: number) -> ())
+	table.insert(moneyChangedCallbacks, callback)
+end
+
+function DataService.init()
+	-- Tự lưu định kỳ
+	task.spawn(function()
+		while true do
+			task.wait(AUTOSAVE_INTERVAL)
+			for player, profile in profiles do
+				if profile.dirty then
+					task.spawn(save, player, profile)
+				end
+			end
+		end
+	end)
+
+	-- Server tắt: lưu tất cả trước khi đóng (Roblox cho tối đa 30 giây)
+	game:BindToClose(function()
+		if RunService:IsStudio() and not store then
+			return
+		end
+		local pending = 0
+		for player, profile in profiles do
+			pending += 1
+			task.spawn(function()
+				save(player, profile)
+				pending -= 1
+			end)
+		end
+		local deadline = os.clock() + 25
+		while pending > 0 and os.clock() < deadline do
+			task.wait(0.1)
+		end
+	end)
 end
 
 return DataService

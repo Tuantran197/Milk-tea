@@ -6,7 +6,7 @@
 -- price         : giá mua ($), 0 = miễn phí khi vào game
 -- incomePerSecond: thu nhập trung bình $/giây của máy
 -- dropInterval  : bao nhiêu giây thì máy pha ra 1 ly; giá mỗi ly = incomePerSecond * dropInterval
--- requires      : id máy phải mua trước (nil = không cần)
+-- requires      : id món phải mua trước (máy hoặc công trình trong Config/Builds), nil = không cần
 -- color         : màu ly và màu máy tạm (placeholder) cho tới khi có mô hình thật
 
 export type Machine = {
@@ -53,9 +53,8 @@ local Machines: { Machine } = {
 		price = 2000,
 		incomePerSecond = 55,
 		dropInterval = 2.5,
-		-- Bản thiết kế ghi "mở rộng quán (tường, mái)". Tường/mái làm ở tuần 2 cùng nút mua,
-		-- tạm thời yêu cầu máy trân châu đen.
-		requires = "BlackPearl",
+		-- Bản thiết kế: mở khóa sau khi mở rộng quán (tường, mái)
+		requires = "Walls",
 		color = Color3.fromRGB(255, 140, 90),
 	},
 	{
@@ -82,10 +81,6 @@ local byId: { [string]: Machine } = {}
 for _, machine in Machines do
 	assert(byId[machine.id] == nil, "Trùng id máy: " .. machine.id)
 	byId[machine.id] = machine
-	assert(
-		machine.requires == nil or byId[machine.requires] ~= nil,
-		"Máy yêu cầu phải đứng trước: " .. machine.id
-	)
 	assert(machine.dropInterval > 0, "dropInterval phải > 0: " .. machine.id)
 end
 
