@@ -6,6 +6,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local Settings = require(ReplicatedStorage.Shared.Config.Settings)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
+local BuyPadService = require(script.Parent.BuyPadService)
 local PlotBuilder = require(script.Parent.PlotBuilder)
 local TycoonService = require(script.Parent.TycoonService)
 
@@ -44,7 +45,8 @@ function PlotService.assign(player: Player)
 	if not free then
 		-- Không nên xảy ra nếu server giới hạn 6 người (cài trong Game Settings)
 		warn(`[PlotService] Hết lô trống cho {player.Name}`)
-		Remotes.get("Notify"):FireClient(player, "Server đã đầy lô, hãy vào server khác nhé!")
+		Remotes.get("Notify")
+			:FireClient(player, "Server đã đầy lô, hãy vào server khác nhé!", "error")
 		return
 	end
 	local plot = free :: TycoonService.Plot
@@ -55,6 +57,7 @@ function PlotService.assign(player: Player)
 	plot.parts.ownerLabel.Text = `Quán của {player.DisplayName}`
 
 	TycoonService.startPlot(plot, Settings.isDebugUnlockAll())
+	BuyPadService.refresh(plot)
 
 	characterConnections[player] = player.CharacterAdded:Connect(function(character)
 		teleportToPlot(character, plot)
@@ -81,6 +84,7 @@ function PlotService.release(player: Player)
 	TycoonService.resetPlot(plot)
 	plot.owner = nil
 	plot.parts.ownerLabel.Text = EMPTY_SIGN_TEXT
+	BuyPadService.refresh(plot)
 end
 
 function PlotService.init()
@@ -94,7 +98,9 @@ function PlotService.init()
 	for index = 1, PlotsConfig.Count do
 		local parts = PlotBuilder.getOrBuild(index, folder)
 		parts.ownerLabel.Text = EMPTY_SIGN_TEXT
-		plots[index] = TycoonService.newPlot(index, parts)
+		local plot = TycoonService.newPlot(index, parts)
+		BuyPadService.setupPlot(plot)
+		plots[index] = plot
 	end
 end
 

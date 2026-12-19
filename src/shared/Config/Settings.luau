@@ -7,9 +7,9 @@ local Settings = {
 	-- Tiền khởi điểm của người mới
 	StartingMoney = 0,
 
-	-- CHỈ có tác dụng trong Studio: bật toàn bộ 6 máy ngay khi nhận lô để test băng chuyền.
-	-- Ngoài game thật luôn tắt. Đổi thành false nếu muốn test như người chơi mới.
-	DebugUnlockAllMachines = true,
+	-- CHỈ có tác dụng trong Studio: bật toàn bộ máy và công trình ngay khi nhận lô (không cần mua)
+	-- để xem nhanh. Ngoài game thật luôn tắt. Để false khi test nút mua.
+	DebugUnlockAllMachines = false,
 }
 
 function Settings.isDebugUnlockAll(): boolean

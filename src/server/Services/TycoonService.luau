@@ -5,11 +5,12 @@
 -- Băng chuyền đẩy ly tới quầy thu tiền; ly chạm quầy thì cộng tiền cho chủ lô.
 -- Giá trị ly chỉ nằm ở server (bảng cupValues), client không sửa được.
 --
--- Tuần 2: nút mua gọi TycoonService.activateMachine sau khi trừ tiền.
+-- Nút mua (BuyPadService) gọi TycoonService.activate sau khi đã trừ tiền.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
+local Builds = require(ReplicatedStorage.Shared.Config.Builds)
 local Machines = require(ReplicatedStorage.Shared.Config.Machines)
 local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local DataService = require(script.Parent.DataService)
@@ -22,6 +23,7 @@ export type Plot = {
 	-- Tăng mỗi lần lô đổi chủ, để vòng lặp dropper cũ tự dừng
 	session: number,
 	activeMachines: { [string]: Model },
+	activeBuilds: { [string]: Model },
 	cupCount: number,
 	cupsFolder: Folder,
 }
@@ -184,7 +186,23 @@ local function onCollectorTouched(hit: BasePart)
 	end
 end
 
--- Bật máy trên lô (đặt mô hình và chạy dropper). Không kiểm tra tiền: hàm mua ở tuần 2 làm việc đó.
+-- Tổng thu nhập $/giây của các máy đang chạy trên lô (hiện trên HUD)
+local function publishIncome(plot: Plot)
+	local owner = plot.owner
+	if not owner then
+		return
+	end
+	local total = 0
+	for id in plot.activeMachines do
+		local machine = Machines.get(id)
+		if machine then
+			total += machine.incomePerSecond
+		end
+	end
+	owner:SetAttribute("IncomePerSecond", total)
+end
+
+-- Bật máy trên lô (đặt mô hình và chạy dropper). Không kiểm tra tiền: BuyPadService làm việc đó.
 function TycoonService.activateMachine(plot: Plot, machineId: string)
 	if plot.activeMachines[machineId] then
 		return
@@ -201,29 +219,111 @@ function TycoonService.activateMachine(plot: Plot, machineId: string)
 	model:PivotTo(plot.parts.origin * CFrame.new(slotX, 0, PlotsConfig.Conveyor.Z))
 	model.Parent = plot.parts.machinesFolder
 	plot.activeMachines[machineId] = model
+	publishIncome(plot)
 
 	task.spawn(runDropper, plot, machine, model, plot.session)
 end
 
--- Gọi khi lô có chủ mới: bật các máy người đó đang sở hữu
+-- Tường và mái tạm bằng Part (dùng khi chưa có ServerStorage/BuildModels/<id>)
+local function buildPlaceholderWalls(): Model
+	local model = Instance.new("Model")
+	model.Name = "Walls"
+	local wallColor = Color3.fromRGB(255, 214, 224)
+	local height = 14
+	local pieces = {
+		-- tên, kích thước, vị trí tâm (tọa độ lô, tính từ mặt nền)
+		{ "BackWall", Vector3.new(86, height, 1), Vector3.new(0, height / 2, -42) },
+		{ "LeftWall", Vector3.new(1, height, 48), Vector3.new(-42.5, height / 2, -18) },
+		{ "RightWall", Vector3.new(1, height, 48), Vector3.new(42.5, height / 2, -18) },
+	}
+	for _, piece in pieces do
+		local part = Instance.new("Part")
+		part.Name = piece[1] :: string
+		part.Anchored = true
+		part.Size = piece[2] :: Vector3
+		part.CFrame = CFrame.new(piece[3] :: Vector3)
+		part.Color = wallColor
+		part.Material = Enum.Material.SmoothPlastic
+		part.Parent = model
+	end
+	local roof = Instance.new("Part")
+	roof.Name = "Roof"
+	roof.Anchored = true
+	roof.Size = Vector3.new(88, 1, 50)
+	roof.CFrame = CFrame.new(0, height + 0.5, -18)
+	roof.Color = Color3.fromRGB(255, 150, 180)
+	roof.Material = Enum.Material.SmoothPlastic
+	roof.Parent = model
+
+	model.WorldPivot = CFrame.identity
+	return model
+end
+
+-- Xây công trình (tường, mái...) trên lô
+function TycoonService.activateBuild(plot: Plot, buildId: string)
+	if plot.activeBuilds[buildId] then
+		return
+	end
+	local model: Model? = nil
+	local library = ServerStorage:FindFirstChild("BuildModels")
+	local template = library and library:FindFirstChild(buildId)
+	if template and template:IsA("Model") then
+		model = template:Clone()
+	elseif buildId == "Walls" then
+		model = buildPlaceholderWalls()
+	end
+	if not model then
+		warn(`[TycoonService] Không có mô hình cho công trình "{buildId}"`)
+		return
+	end
+	local built = model :: Model
+	built:PivotTo(plot.parts.origin)
+	built.Parent = plot.parts.model
+	plot.activeBuilds[buildId] = built
+end
+
+-- Bật một món đã mua (máy hoặc công trình)
+function TycoonService.activate(plot: Plot, id: string)
+	if Machines.get(id) then
+		TycoonService.activateMachine(plot, id)
+	else
+		TycoonService.activateBuild(plot, id)
+	end
+end
+
+function TycoonService.isActive(plot: Plot, id: string): boolean
+	return plot.activeMachines[id] ~= nil or plot.activeBuilds[id] ~= nil
+end
+
+-- Gọi khi lô có chủ mới: bật mọi món người đó đã mua
 function TycoonService.startPlot(plot: Plot, unlockAll: boolean)
 	local owner = plot.owner
 	if not owner then
 		return
 	end
+	for _, build in Builds do
+		if unlockAll or DataService.owns(owner, build.id) then
+			TycoonService.activateBuild(plot, build.id)
+		end
+	end
 	for _, machine in Machines.List do
-		if unlockAll or DataService.ownsMachine(owner, machine.id) then
+		if unlockAll or DataService.owns(owner, machine.id) then
 			TycoonService.activateMachine(plot, machine.id)
 		end
 	end
+	publishIncome(plot)
 end
 
--- Gọi khi chủ lô thoát: dừng dropper, xóa máy và ly
+-- Gọi khi chủ lô thoát: dừng dropper, xóa máy, công trình và ly
 function TycoonService.resetPlot(plot: Plot)
 	plot.session += 1
 	for id, model in plot.activeMachines do
 		model:Destroy()
 		plot.activeMachines[id] = nil
+	end
+	for id, model in plot.activeBuilds do
+		model:Destroy()
+		plot.activeBuilds[id] = nil
 	end
 	plot.cupsFolder:ClearAllChildren()
 end
@@ -248,6 +348,7 @@ function TycoonService.newPlot(index: number, parts: PlotBuilder.PlotParts): Plo
 		owner = nil,
 		session = 0,
 		activeMachines = {},
+		activeBuilds = {},
 		cupCount = 0,
 		cupsFolder = cupsFolder,
 	}

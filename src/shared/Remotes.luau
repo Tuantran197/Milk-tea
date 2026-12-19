@@ -9,7 +9,7 @@ local FOLDER_NAME = "Remotes"
 
 local EVENT_NAMES = {
 	"PlotAssigned", -- server -> client: (plotIndex: number)
-	"Notify", -- server -> client: (message: string)
+	"Notify", -- server -> client: (message: string, kind: "info" | "success" | "error")
 }
 
 local Remotes = {}

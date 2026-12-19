@@ -6,16 +6,21 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Services = script.Parent.Services
+local BuyPadService = require(Services.BuyPadService)
 local DataService = require(Services.DataService)
 local PlotService = require(Services.PlotService)
 
 Remotes.createAll()
+DataService.init()
 PlotService.init()
+BuyPadService.init(PlotService.getPlot)
 
 -- Thứ tự quan trọng: tải dữ liệu trước, rồi mới gán lô (lô cần biết người chơi có máy nào)
 local function onPlayerAdded(player: Player)
-	DataService.loadPlayer(player)
-	PlotService.assign(player)
+	-- loadPlayer có thể chờ DataStore vài giây; trả về false nếu người chơi đã thoát
+	if DataService.loadPlayer(player) then
+		PlotService.assign(player)
+	end
 end
 
 local function onPlayerRemoving(player: Player)
