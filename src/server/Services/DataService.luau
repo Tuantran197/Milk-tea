@@ -12,6 +12,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
+local Economy = require(ReplicatedStorage.Shared.Config.Economy)
 local Purchases = require(ReplicatedStorage.Shared.Config.Purchases)
 local Settings = require(ReplicatedStorage.Shared.Config.Settings)
 
@@ -23,7 +24,11 @@ local MAX_RETRIES = 3
 export type Profile = {
 	money: number,
 	owned: { [string]: boolean },
+	-- Cấp của từng máy đã mua (không có = cấp 1)
+	levels: { [string]: number },
 	rebirths: number,
+	-- Tổng tiền kiếm được từ trước tới nay (không mất khi rebirth), dùng cho bảng xếp hạng
+	totalEarned: number,
 	-- false nếu tải lỗi: không được lưu đè
 	canSave: boolean,
 	dirty: boolean,
@@ -33,7 +38,9 @@ type SavedData = {
 	v: number,
 	money: number,
 	owned: { string },
+	levels: { [string]: number }?,
 	rebirths: number,
+	totalEarned: number?,
 }
 
 local DataService = {}
@@ -72,7 +79,7 @@ local function withRetries<T>(action: () -> T): (boolean, T | string)
 	return false, tostring(lastError)
 end
 
-local function newProfile(): Profile
+local function startingOwned(): { [string]: boolean }
 	local owned: { [string]: boolean } = {}
 	-- Món miễn phí (giá 0) có sẵn
 	for _, purchase in Purchases.List do
@@ -80,10 +87,16 @@ local function newProfile(): Profile
 			owned[purchase.id] = true
 		end
 	end
+	return owned
+end
+
+local function newProfile(): Profile
 	return {
 		money = Settings.StartingMoney,
-		owned = owned,
+		owned = startingOwned(),
+		levels = {},
 		rebirths = 0,
+		totalEarned = 0,
 		canSave = true,
 		dirty = false,
 	}
@@ -98,6 +111,16 @@ local function applySaved(profile: Profile, saved: any)
 	end
 	if type(saved.rebirths) == "number" then
 		profile.rebirths = math.max(0, math.floor(saved.rebirths))
+	end
+	if type(saved.totalEarned) == "number" and saved.totalEarned == saved.totalEarned then
+		profile.totalEarned = math.max(0, saved.totalEarned)
+	end
+	if type(saved.levels) == "table" then
+		for id, level in saved.levels do
+			if type(id) == "string" and Purchases.get(id) and type(level) == "number" then
+				profile.levels[id] = math.clamp(math.floor(level), 1, Economy.MaxMachineLevel)
+			end
+		end
 	end
 	if type(saved.owned) == "table" then
 		for _, id in saved.owned do
@@ -119,7 +142,9 @@ local function serialize(profile: Profile): SavedData
 		v = 1,
 		money = profile.money,
 		owned = owned,
+		levels = table.clone(profile.levels),
 		rebirths = profile.rebirths,
+		totalEarned = profile.totalEarned,
 	}
 end
 
@@ -131,6 +156,11 @@ local function createLeaderstats(player: Player, profile: Profile)
 	money.Name = "Tiền"
 	money.Value = profile.money
 	money.Parent = leaderstats
+
+	local rebirths = Instance.new("IntValue")
+	rebirths.Name = "Rebirth"
+	rebirths.Value = profile.rebirths
+	rebirths.Parent = leaderstats
 
 	leaderstats.Parent = player
 end
@@ -197,6 +227,7 @@ function DataService.loadPlayer(player: Player): boolean
 	createLeaderstats(player, profile)
 	publishMoney(player, profile)
 	player:SetAttribute("Rebirths", profile.rebirths)
+	player:SetAttribute("Multiplier", Economy.rebirthMultiplier(profile.rebirths))
 	return true
 end
 
@@ -254,6 +285,62 @@ function DataService.give(player: Player, id: string)
 		profile.owned[id] = true
 		profile.dirty = true
 	end
+end
+
+-- Tiền bán ly: cộng tiền và tính vào tổng tiền kiếm được
+function DataService.addEarnings(player: Player, amount: number)
+	local profile = profiles[player]
+	if not profile or amount <= 0 or amount ~= amount or amount == math.huge then
+		return
+	end
+	profile.totalEarned += amount
+	DataService.addMoney(player, amount)
+end
+
+function DataService.getLevel(player: Player, id: string): number
+	local profile = profiles[player]
+	return if profile then profile.levels[id] or 1 else 1
+end
+
+function DataService.setLevel(player: Player, id: string, level: number)
+	local profile = profiles[player]
+	if profile and Purchases.get(id) then
+		profile.levels[id] = math.clamp(level, 1, Economy.MaxMachineLevel)
+		profile.dirty = true
+	end
+end
+
+function DataService.getRebirths(player: Player): number
+	local profile = profiles[player]
+	return if profile then profile.rebirths else 0
+end
+
+-- Rebirth: xóa tiền, món đã mua và cấp máy; cộng 1 lần rebirth. Không kiểm tra tiền.
+function DataService.applyRebirth(player: Player)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
+	profile.rebirths += 1
+	profile.owned = startingOwned()
+	profile.levels = {}
+	profile.dirty = true
+	DataService.addMoney(player, Settings.StartingMoney - profile.money)
+
+	player:SetAttribute("Rebirths", profile.rebirths)
+	player:SetAttribute("Multiplier", Economy.rebirthMultiplier(profile.rebirths))
+	local leaderstats = player:FindFirstChild("leaderstats")
+	local value = leaderstats and leaderstats:FindFirstChild("Rebirth")
+	if value and value:IsA("IntValue") then
+		value.Value = profile.rebirths
+	end
+	-- Lưu ngay để không mất lần rebirth nếu server sập
+	task.spawn(save, player, profile)
+end
+
+function DataService.getTotalEarned(player: Player): number
+	local profile = profiles[player]
+	return if profile then profile.totalEarned else 0
 end
 
 function DataService.onMoneyChanged(callback: (player: Player, money: number, before: number) -> ())

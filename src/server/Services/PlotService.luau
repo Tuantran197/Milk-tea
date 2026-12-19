@@ -87,6 +87,17 @@ function PlotService.release(player: Player)
 	BuyPadService.refresh(plot)
 end
 
+-- Dựng lại quán theo dữ liệu hiện tại của chủ lô (dùng sau khi rebirth)
+function PlotService.rebuild(player: Player)
+	local plot = plotByPlayer[player]
+	if not plot then
+		return
+	end
+	TycoonService.resetPlot(plot)
+	TycoonService.startPlot(plot, Settings.isDebugUnlockAll())
+	BuyPadService.refresh(plot)
+end
+
 function PlotService.init()
 	local folder = workspace:FindFirstChild("Plots")
 	if not folder then

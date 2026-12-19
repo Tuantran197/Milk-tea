@@ -28,7 +28,9 @@ Code viết bằng Luau trong VS Code, [Rojo](https://rojo.space) đồng bộ v
 3. Bấm **Play**. Bạn sẽ được đưa tới lô của mình, xe đẩy thả ly lên băng chuyền,
    ly tới quầy xanh thì tiền (góc trên bên trái) tăng lên.
 4. Đủ tiền thì bước lên ô vuông xanh trước máy để mua. Ô đỏ là chưa đủ tiền.
-5. Test nhiều người: tab **Test → Clients and Servers**, chọn 2 đến 6 người.
+   Máy đã mua thì ô đó có viền cam: bước lên để nâng cấp (tối đa cấp 5).
+5. Đủ $250K thì bấm nút **Rebirth** dưới bảng tiền (có hỏi xác nhận).
+6. Test nhiều người: tab **Test → Clients and Servers**, chọn 2 đến 6 người.
 
 **Lưu dữ liệu trong Studio:** vào **Game Settings → Security**, bật
 **Enable Studio Access to API Services** (game phải được publish lên Roblox trước, có thể để Private).
@@ -46,7 +48,9 @@ src/
     Main.server.luau            khởi động server, lo người chơi vào/ra
     Services/
       DataService.luau          tiền, món đã mua; lưu DataStore, tự lưu mỗi 60 giây
-      BuyPadService.luau        ô mua máy và công trình
+      BuyPadService.luau        ô mua và nâng cấp máy, mua công trình
+      RebirthService.luau       rebirth: xóa quán, tăng hệ số nhân tiền
+      LeaderboardService.luau   bảng top 10 toàn game giữa đường (OrderedDataStore)
       PlotService.luau          gán lô đất, biển tên, đưa người chơi về lô
       PlotBuilder.luau          dựng lô tạm bằng Part (hoặc dùng lô tự dựng trong Studio)
       TycoonService.luau        máy pha (dropper), băng chuyền, quầy thu tiền
@@ -55,10 +59,12 @@ src/
     Controllers/
       HudController.luau        số tiền, tiền mỗi giây
       ToastController.luau      thông báo ngắn (mua thành công, chưa đủ tiền...)
+      RebirthController.luau    nút Rebirth và hộp xác nhận
   shared/                       -> ReplicatedStorage.Shared
     Config/Machines.luau        bảng giá và thu nhập 6 máy
     Config/Builds.luau          công trình mua được (tường, mái)
     Config/Purchases.luau       gộp máy + công trình thành danh sách món mua
+    Config/Economy.luau         nâng cấp máy, rebirth
     Config/Plots.luau           bố cục lô và băng chuyền
     Config/Settings.luau        cài đặt chung, cờ debug
     Remotes.luau                khai báo RemoteEvent
@@ -94,6 +100,6 @@ rojo build -o build.rbxl
 |---|---|---|
 | 1 | Rojo và repo, lô đất, máy pha, băng chuyền | Đã xong |
 | 2 | Nút mua, DataStore, HUD tiền | Đã xong |
-| 3 | Nâng cấp máy, rebirth, bảng xếp hạng | |
+| 3 | Nâng cấp máy, rebirth, bảng xếp hạng | Đã xong |
 | 4 | Game Pass, Developer Product, test 6 người | |
 | 5 | Icon, thumbnail, publish, quảng cáo thử | |

@@ -11,6 +11,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Builds = require(ReplicatedStorage.Shared.Config.Builds)
+local Economy = require(ReplicatedStorage.Shared.Config.Economy)
+local Format = require(ReplicatedStorage.Shared.Format)
 local Machines = require(ReplicatedStorage.Shared.Config.Machines)
 local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local DataService = require(script.Parent.DataService)
@@ -99,7 +101,8 @@ local function buildPlaceholderMachine(machine: Machines.Machine): Model
 	label.TextScaled = true
 	label.TextColor3 = Color3.new(1, 1, 1)
 	label.TextStrokeTransparency = 0.3
-	label.Text = `{machine.displayName}\n${machine.incomePerSecond}/giây`
+	label.Name = "Label"
+	label.Text = machine.displayName
 	label.Parent = gui
 	gui.Parent = body
 
@@ -120,6 +123,18 @@ local function createMachineModel(machine: Machines.Machine): Model
 	return buildPlaceholderMachine(machine)
 end
 
+-- Thu nhập $/giây thực của một máy (tính cấp máy và hệ số rebirth của chủ lô)
+local function machineIncome(plot: Plot, machine: Machines.Machine): number
+	local owner = plot.owner
+	if not owner then
+		return 0
+	end
+	local level = DataService.getLevel(owner, machine.id)
+	return machine.incomePerSecond
+		* Economy.levelMultiplier(level)
+		* Economy.rebirthMultiplier(DataService.getRebirths(owner))
+end
+
 local function spawnCup(plot: Plot, machine: Machines.Machine, dropPoint: BasePart)
 	if plot.cupCount >= PlotsConfig.MaxCupsPerPlot then
 		return
@@ -136,7 +151,7 @@ local function spawnCup(plot: Plot, machine: Machines.Machine, dropPoint: BasePa
 	cup.CanQuery = false
 	cup.CustomPhysicalProperties = PhysicalProperties.new(0.7, 1, 0, 1, 1)
 
-	cupValues[cup] = Machines.cupValue(machine)
+	cupValues[cup] = machineIncome(plot, machine) * machine.dropInterval
 	cupPlots[cup] = plot
 	plot.cupCount += 1
 	cup.Destroying:Connect(function()
@@ -182,7 +197,7 @@ local function onCollectorTouched(hit: BasePart)
 
 	local owner = plot.owner
 	if owner then
-		DataService.addMoney(owner, value)
+		DataService.addEarnings(owner, value)
 	end
 end
 
@@ -196,10 +211,31 @@ local function publishIncome(plot: Plot)
 	for id in plot.activeMachines do
 		local machine = Machines.get(id)
 		if machine then
-			total += machine.incomePerSecond
+			total += machineIncome(plot, machine)
 		end
 	end
 	owner:SetAttribute("IncomePerSecond", total)
+end
+
+-- Cập nhật chữ trên máy tạm: tên, cấp, $/giây
+local function refreshMachineLabel(plot: Plot, machine: Machines.Machine)
+	local model = plot.activeMachines[machine.id]
+	local owner = plot.owner
+	local label = model and model:FindFirstChild("Label", true)
+	if not (label and label:IsA("TextLabel")) or not owner then
+		return
+	end
+	local level = DataService.getLevel(owner, machine.id)
+	label.Text = `{machine.displayName} (cấp {level})\n{Format.money(machineIncome(plot, machine))}/giây`
+end
+
+-- Gọi sau khi nâng cấp máy: cập nhật chữ trên máy và tổng thu nhập
+function TycoonService.refreshMachine(plot: Plot, machineId: string)
+	local machine = Machines.get(machineId)
+	if machine then
+		refreshMachineLabel(plot, machine)
+	end
+	publishIncome(plot)
 end
 
 -- Bật máy trên lô (đặt mô hình và chạy dropper). Không kiểm tra tiền: BuyPadService làm việc đó.
@@ -219,6 +255,7 @@ function TycoonService.activateMachine(plot: Plot, machineId: string)
 	model:PivotTo(plot.parts.origin * CFrame.new(slotX, 0, PlotsConfig.Conveyor.Z))
 	model.Parent = plot.parts.machinesFolder
 	plot.activeMachines[machineId] = model
+	refreshMachineLabel(plot, machine)
 	publishIncome(plot)
 
 	task.spawn(runDropper, plot, machine, model, plot.session)

@@ -1,12 +1,14 @@
 --!strict
 -- Nút mua (buy pad): ô vuông trên lô, chủ lô bước lên để mua máy hoặc công trình.
 -- Chỉ hiện những món đã mở khóa (món yêu cầu đã mua) mà chưa mua. Ô xanh = đủ tiền, đỏ = chưa đủ.
+-- Máy đã mua thì ô đó thành ô NÂNG CẤP (viền cam) cho tới cấp tối đa.
 -- Mọi kiểm tra tiền đều ở server.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Builds = require(ReplicatedStorage.Shared.Config.Builds)
+local Economy = require(ReplicatedStorage.Shared.Config.Economy)
 local Format = require(ReplicatedStorage.Shared.Format)
 local Machines = require(ReplicatedStorage.Shared.Config.Machines)
 local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
@@ -20,14 +22,20 @@ local BuyPadService = {}
 local PAD_SIZE = Vector3.new(5, 0.4, 5)
 local AFFORDABLE_COLOR = Color3.fromRGB(70, 220, 110)
 local TOO_EXPENSIVE_COLOR = Color3.fromRGB(235, 80, 80)
+local UPGRADE_COLOR = Color3.fromRGB(255, 170, 40)
 -- Không báo "chưa đủ tiền" liên tục khi đứng trên ô
 local NOT_ENOUGH_COOLDOWN = 2
+-- Sau khi mua/nâng cấp, ô đó nghỉ một chút: một bước chân chạm ô nhiều lần (mỗi bàn chân một lần)
+-- không được tính thành nhiều lần mua
+local PAD_COOLDOWN = 1.2
 
 type Pad = {
 	purchase: Purchases.Purchase,
 	part: Part,
 	label: TextLabel,
 	gui: BillboardGui,
+	upgradeRing: Part,
+	cooldownUntil: number,
 }
 
 local padsByPlot: { [TycoonService.Plot]: { Pad } } = {}
@@ -82,18 +90,65 @@ local function createPad(plot: TycoonService.Plot, purchase: Purchases.Purchase,
 	label.TextScaled = true
 	label.TextColor3 = Color3.new(1, 1, 1)
 	label.TextStrokeTransparency = 0.3
-	label.Text = `{purchase.displayName}\n{Format.money(purchase.price)}`
+	label.Text = ""
 	label.Parent = gui
 	gui.Parent = part
 
+	-- Viền cam quanh ô khi ô đang là ô nâng cấp
+	local ring = Instance.new("Part")
+	ring.Name = "UpgradeRing"
+	ring.Anchored = true
+	ring.CanCollide = false
+	ring.CanQuery = false
+	ring.CanTouch = false
+	ring.Size = PAD_SIZE + Vector3.new(1, -0.1, 1)
+	ring.CFrame = part.CFrame * CFrame.new(0, -0.05, 0)
+	ring.Material = Enum.Material.Neon
+	ring.Color = UPGRADE_COLOR
+	ring.Transparency = 1
+	ring.Parent = part
+
 	part.Parent = folder
-	return { purchase = purchase, part = part, label = label, gui = gui }
+	return {
+		purchase = purchase,
+		part = part,
+		label = label,
+		gui = gui,
+		upgradeRing = ring,
+		cooldownUntil = 0,
+	}
 end
 
-local function setVisible(pad: Pad, visible: boolean)
+local function setVisible(pad: Pad, visible: boolean, upgrade: boolean)
 	pad.part.Transparency = if visible then 0.15 else 1
 	pad.part.CanTouch = visible
 	pad.gui.Enabled = visible
+	pad.upgradeRing.Transparency = if visible and upgrade then 0.2 else 1
+end
+
+-- Ô này đang bán gì: "buy" (mua), "upgrade" (nâng cấp) hoặc nil (ẩn). Kèm giá.
+local function padState(plot: TycoonService.Plot, purchase: Purchases.Purchase): (string?, number, number)
+	local owner = plot.owner
+	if not owner then
+		return nil, 0, 0
+	end
+	if TycoonService.isActive(plot, purchase.id) then
+		local machine = Machines.get(purchase.id)
+		-- Chỉ nâng cấp máy người chơi sở hữu thật (không tính máy bật sẵn bằng cờ debug)
+		if not machine or not DataService.owns(owner, purchase.id) then
+			return nil, 0, 0
+		end
+		local level = DataService.getLevel(owner, purchase.id)
+		if level >= Economy.MaxMachineLevel then
+			return nil, 0, level
+		end
+		return "upgrade", Economy.upgradeCost(machine, level), level
+	end
+	local unlocked = purchase.requires == nil or TycoonService.isActive(plot, purchase.requires)
+	if not unlocked or purchase.price <= 0 then
+		return nil, 0, 0
+	end
+	return "buy", purchase.price, 0
 end
 
 -- Cập nhật ô nào hiện, màu xanh/đỏ theo số tiền của chủ lô
@@ -106,35 +161,49 @@ function BuyPadService.refresh(plot: TycoonService.Plot)
 	local money = if owner then DataService.getMoney(owner) else 0
 	for _, pad in pads do
 		local purchase = pad.purchase
-		local unlocked = purchase.requires == nil or TycoonService.isActive(plot, purchase.requires)
-		local visible = owner ~= nil and unlocked and not TycoonService.isActive(plot, purchase.id)
-		setVisible(pad, visible)
-		pad.part.Color = if money >= purchase.price then AFFORDABLE_COLOR else TOO_EXPENSIVE_COLOR
+		local state, price, level = padState(plot, purchase)
+		setVisible(pad, state ~= nil, state == "upgrade")
+		if state then
+			pad.part.Color = if money >= price then AFFORDABLE_COLOR else TOO_EXPENSIVE_COLOR
+			local text = if state == "upgrade"
+				then `Nâng cấp {purchase.displayName}\nCấp {level} → {level + 1}: {Format.money(price)}`
+				else `{purchase.displayName}\n{Format.money(price)}`
+			if pad.label.Text ~= text then
+				pad.label.Text = text
+			end
+		end
 	end
 end
 
-local function tryBuy(plot: TycoonService.Plot, player: Player, purchase: Purchases.Purchase)
-	if busy[player] then
+local function tryBuy(plot: TycoonService.Plot, player: Player, pad: Pad)
+	if busy[player] or os.clock() < pad.cooldownUntil then
 		return
 	end
-	if TycoonService.isActive(plot, purchase.id) then
-		return
-	end
-	if purchase.requires and not TycoonService.isActive(plot, purchase.requires) then
+	local purchase = pad.purchase
+	local state, price, level = padState(plot, purchase)
+	if not state then
 		return
 	end
 	busy[player] = true
 
-	if DataService.trySpend(player, purchase.price) then
-		DataService.give(player, purchase.id)
-		TycoonService.activate(plot, purchase.id)
+	if DataService.trySpend(player, price) then
+		pad.cooldownUntil = os.clock() + PAD_COOLDOWN
+		if state == "upgrade" then
+			DataService.setLevel(player, purchase.id, level + 1)
+			TycoonService.refreshMachine(plot, purchase.id)
+			Remotes.get("Notify")
+				:FireClient(player, `{purchase.displayName} lên cấp {level + 1}!`, "success")
+		else
+			DataService.give(player, purchase.id)
+			TycoonService.activate(plot, purchase.id)
+			Remotes.get("Notify"):FireClient(player, `Đã mua {purchase.displayName}!`, "success")
+		end
 		BuyPadService.refresh(plot)
-		Remotes.get("Notify"):FireClient(player, `Đã mua {purchase.displayName}!`, "success")
 	else
 		local now = os.clock()
 		if now - (lastNotEnough[player] or 0) >= NOT_ENOUGH_COOLDOWN then
 			lastNotEnough[player] = now
-			local missing = purchase.price - DataService.getMoney(player)
+			local missing = price - DataService.getMoney(player)
 			Remotes.get("Notify")
 				:FireClient(player, `Chưa đủ tiền! Cần thêm {Format.money(missing)}`, "error")
 		end
@@ -151,7 +220,8 @@ function BuyPadService.setupPlot(plot: TycoonService.Plot)
 
 	local pads: { Pad } = {}
 	for _, purchase in Purchases.List do
-		if purchase.price > 0 then
+		-- Máy miễn phí (xe đẩy) vẫn cần ô để nâng cấp
+		if purchase.price > 0 or purchase.kind == "machine" then
 			local pad = createPad(plot, purchase, folder)
 			if pad then
 				table.insert(pads, pad)
@@ -159,7 +229,7 @@ function BuyPadService.setupPlot(plot: TycoonService.Plot)
 					local character = hit.Parent
 					local player = character and Players:GetPlayerFromCharacter(character)
 					if player and player == plot.owner then
-						tryBuy(plot, player, pad.purchase)
+						tryBuy(plot, player, pad)
 					end
 				end)
 			end
