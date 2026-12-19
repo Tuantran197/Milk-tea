@@ -15,6 +15,7 @@ local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local Purchases = require(ReplicatedStorage.Shared.Config.Purchases)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local DataService = require(script.Parent.DataService)
+local IncomeService = require(script.Parent.IncomeService)
 local TycoonService = require(script.Parent.TycoonService)
 
 local BuyPadService = {}
@@ -135,7 +136,7 @@ local function padState(plot: TycoonService.Plot, purchase: Purchases.Purchase):
 	if TycoonService.isActive(plot, purchase.id) then
 		local machine = Machines.get(purchase.id)
 		-- Chỉ nâng cấp máy người chơi sở hữu thật (không tính máy bật sẵn bằng cờ debug)
-		if not machine or not DataService.owns(owner, purchase.id) then
+		if not machine or not IncomeService.hasMachine(owner, machine) then
 			return nil, 0, 0
 		end
 		local level = DataService.getLevel(owner, purchase.id)

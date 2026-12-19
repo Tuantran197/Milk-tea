@@ -21,8 +21,8 @@ local Plots = {
 		Speed = 8, -- stud/giây
 	},
 
-	-- Vị trí X của 6 máy dọc băng chuyền (thứ tự khớp Config/Machines)
-	MachineSlotsX = { -32, -22, -12, -2, 8, 18 },
+	-- Vị trí X của các máy dọc băng chuyền (thứ tự khớp Config/Machines; chỗ thứ 7 cho máy VIP)
+	MachineSlotsX = { -32, -22, -12, -2, 8, 18, 26 },
 	-- Máy đặt lệch sang sau băng chuyền một đoạn
 	MachineOffsetZ = -6,
 

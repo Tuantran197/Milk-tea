@@ -13,6 +13,7 @@ export type Purchase = {
 	displayName: string,
 	price: number,
 	requires: string?,
+	vipOnly: boolean,
 }
 
 local list: { Purchase } = {}
@@ -31,6 +32,7 @@ for _, machine in Machines.List do
 		displayName = machine.displayName,
 		price = machine.price,
 		requires = machine.requires,
+		vipOnly = machine.vipOnly == true,
 	})
 end
 for _, build in Builds do
@@ -40,6 +42,7 @@ for _, build in Builds do
 		displayName = build.displayName,
 		price = build.price,
 		requires = build.requires,
+		vipOnly = false,
 	})
 end
 

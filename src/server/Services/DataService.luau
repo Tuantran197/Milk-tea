@@ -29,6 +29,12 @@ export type Profile = {
 	rebirths: number,
 	-- Tổng tiền kiếm được từ trước tới nay (không mất khi rebirth), dùng cho bảng xếp hạng
 	totalEarned: number,
+	-- Thời điểm (os.time) hết hiệu lực "Nhân viên tăng tốc"
+	speedBoostUntil: number,
+	-- Lần cuối online (os.time), dùng tính thu nhập offline; 0 = người mới
+	lastOnline: number,
+	-- Mã giao dịch Robux đã xử lý gần đây, để không cộng hai lần
+	receipts: { string },
 	-- false nếu tải lỗi: không được lưu đè
 	canSave: boolean,
 	dirty: boolean,
@@ -41,6 +47,9 @@ type SavedData = {
 	levels: { [string]: number }?,
 	rebirths: number,
 	totalEarned: number?,
+	speedBoostUntil: number?,
+	lastOnline: number?,
+	receipts: { string }?,
 }
 
 local DataService = {}
@@ -83,7 +92,7 @@ local function startingOwned(): { [string]: boolean }
 	local owned: { [string]: boolean } = {}
 	-- Món miễn phí (giá 0) có sẵn
 	for _, purchase in Purchases.List do
-		if purchase.price == 0 then
+		if purchase.price == 0 and not purchase.vipOnly then
 			owned[purchase.id] = true
 		end
 	end
@@ -97,6 +106,9 @@ local function newProfile(): Profile
 		levels = {},
 		rebirths = 0,
 		totalEarned = 0,
+		speedBoostUntil = 0,
+		lastOnline = 0,
+		receipts = {},
 		canSave = true,
 		dirty = false,
 	}
@@ -114,6 +126,19 @@ local function applySaved(profile: Profile, saved: any)
 	end
 	if type(saved.totalEarned) == "number" and saved.totalEarned == saved.totalEarned then
 		profile.totalEarned = math.max(0, saved.totalEarned)
+	end
+	if type(saved.speedBoostUntil) == "number" then
+		profile.speedBoostUntil = saved.speedBoostUntil
+	end
+	if type(saved.lastOnline) == "number" then
+		profile.lastOnline = saved.lastOnline
+	end
+	if type(saved.receipts) == "table" then
+		for _, receipt in saved.receipts do
+			if type(receipt) == "string" then
+				table.insert(profile.receipts, receipt)
+			end
+		end
 	end
 	if type(saved.levels) == "table" then
 		for id, level in saved.levels do
@@ -145,6 +170,9 @@ local function serialize(profile: Profile): SavedData
 		levels = table.clone(profile.levels),
 		rebirths = profile.rebirths,
 		totalEarned = profile.totalEarned,
+		speedBoostUntil = profile.speedBoostUntil,
+		lastOnline = os.time(),
+		receipts = table.clone(profile.receipts),
 	}
 end
 
@@ -195,6 +223,15 @@ local function save(player: Player, profile: Profile): boolean
 	return ok
 end
 
+-- Lưu ngay (dùng sau khi mua bằng Robux). Trả về true nếu lưu thành công.
+function DataService.saveNow(player: Player): boolean
+	local profile = profiles[player]
+	if not profile then
+		return false
+	end
+	return save(player, profile)
+end
+
 -- Tải dữ liệu (có thể chờ vài giây). Trả về false nếu người chơi đã thoát trong lúc tải.
 function DataService.loadPlayer(player: Player): boolean
 	if profiles[player] then
@@ -228,6 +265,7 @@ function DataService.loadPlayer(player: Player): boolean
 	publishMoney(player, profile)
 	player:SetAttribute("Rebirths", profile.rebirths)
 	player:SetAttribute("Multiplier", Economy.rebirthMultiplier(profile.rebirths))
+	player:SetAttribute("SpeedBoostUntil", profile.speedBoostUntil)
 	return true
 end
 
@@ -336,6 +374,46 @@ function DataService.applyRebirth(player: Player)
 	end
 	-- Lưu ngay để không mất lần rebirth nếu server sập
 	task.spawn(save, player, profile)
+end
+
+local MAX_RECEIPTS = 50
+
+function DataService.hasReceipt(player: Player, purchaseId: string): boolean
+	local profile = profiles[player]
+	return profile ~= nil and table.find(profile.receipts, purchaseId) ~= nil
+end
+
+function DataService.addReceipt(player: Player, purchaseId: string)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
+	table.insert(profile.receipts, purchaseId)
+	while #profile.receipts > MAX_RECEIPTS do
+		table.remove(profile.receipts, 1)
+	end
+	profile.dirty = true
+end
+
+function DataService.getSpeedBoostUntil(player: Player): number
+	local profile = profiles[player]
+	return if profile then profile.speedBoostUntil else 0
+end
+
+-- Cộng thêm thời gian tăng tốc (mua lúc đang còn hiệu lực thì cộng dồn)
+function DataService.extendSpeedBoost(player: Player, seconds: number)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
+	profile.speedBoostUntil = math.max(profile.speedBoostUntil, os.time()) + seconds
+	profile.dirty = true
+	player:SetAttribute("SpeedBoostUntil", profile.speedBoostUntil)
+end
+
+function DataService.getLastOnline(player: Player): number
+	local profile = profiles[player]
+	return if profile then profile.lastOnline else 0
 end
 
 function DataService.getTotalEarned(player: Player): number
