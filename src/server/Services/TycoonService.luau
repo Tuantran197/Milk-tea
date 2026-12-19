@@ -5,17 +5,21 @@
 -- Băng chuyền đẩy ly tới quầy thu tiền; ly chạm quầy thì cộng tiền cho chủ lô.
 -- Giá trị ly chỉ nằm ở server (bảng cupValues), client không sửa được.
 --
+-- Ly tới quầy thì tiền dồn vào ô thu tiền vàng cạnh quầy; chủ lô bước lên để lấy
+-- (có Game Pass "Tự động thu tiền" thì tiền vào thẳng ví).
 -- Nút mua (BuyPadService) gọi TycoonService.activate sau khi đã trừ tiền.
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Builds = require(ReplicatedStorage.Shared.Config.Builds)
-local Economy = require(ReplicatedStorage.Shared.Config.Economy)
 local Format = require(ReplicatedStorage.Shared.Format)
 local Machines = require(ReplicatedStorage.Shared.Config.Machines)
 local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local DataService = require(script.Parent.DataService)
+local IncomeService = require(script.Parent.IncomeService)
+local PassService = require(script.Parent.PassService)
 local PlotBuilder = require(script.Parent.PlotBuilder)
 
 export type Plot = {
@@ -28,6 +32,10 @@ export type Plot = {
 	activeBuilds: { [string]: Model },
 	cupCount: number,
 	cupsFolder: Folder,
+	-- Tiền đang chờ ở ô thu tiền (chủ lô bước lên để lấy, hoặc tự vào ví nếu có pass)
+	bank: number,
+	bankLabel: TextLabel,
+	collectPad: BasePart,
 }
 
 local TycoonService = {}
@@ -123,16 +131,22 @@ local function createMachineModel(machine: Machines.Machine): Model
 	return buildPlaceholderMachine(machine)
 end
 
--- Thu nhập $/giây thực của một máy (tính cấp máy và hệ số rebirth của chủ lô)
+-- Thu nhập $/giây thực của một máy (cấp máy, rebirth, pass 2x Tiền; chưa tính tăng tốc)
 local function machineIncome(plot: Plot, machine: Machines.Machine): number
 	local owner = plot.owner
 	if not owner then
 		return 0
 	end
-	local level = DataService.getLevel(owner, machine.id)
-	return machine.incomePerSecond
-		* Economy.levelMultiplier(level)
-		* Economy.rebirthMultiplier(DataService.getRebirths(owner))
+	return IncomeService.machinePerSecond(owner, machine)
+end
+
+local function speedOf(plot: Plot): number
+	local owner = plot.owner
+	return if owner then IncomeService.speedMultiplier(owner) else 1
+end
+
+local function updateBankLabel(plot: Plot)
+	plot.bankLabel.Text = `Thu tiền\n{Format.money(plot.bank)}`
 end
 
 local function spawnCup(plot: Plot, machine: Machines.Machine, dropPoint: BasePart)
@@ -176,7 +190,8 @@ local function runDropper(plot: Plot, machine: Machines.Machine, model: Model, s
 		return
 	end
 	while plot.session == session and model.Parent do
-		task.wait(machine.dropInterval)
+		-- Nhân viên tăng tốc: máy thả ly nhanh gấp đôi
+		task.wait(machine.dropInterval / speedOf(plot))
 		if plot.session ~= session or not model.Parent then
 			break
 		end
@@ -196,9 +211,27 @@ local function onCollectorTouched(hit: BasePart)
 	hit:Destroy()
 
 	local owner = plot.owner
-	if owner then
-		DataService.addEarnings(owner, value)
+	if not owner then
+		return
 	end
+	if PassService.has(owner, "AutoCollect") then
+		DataService.addEarnings(owner, value)
+	else
+		plot.bank += value
+		updateBankLabel(plot)
+	end
+end
+
+-- Chuyển tiền đang chờ ở ô thu tiền vào ví chủ lô
+function TycoonService.depositBank(plot: Plot)
+	local owner = plot.owner
+	if not owner or plot.bank <= 0 then
+		return
+	end
+	local amount = plot.bank
+	plot.bank = 0
+	updateBankLabel(plot)
+	DataService.addEarnings(owner, amount)
 end
 
 -- Tổng thu nhập $/giây của các máy đang chạy trên lô (hiện trên HUD)
@@ -214,7 +247,7 @@ local function publishIncome(plot: Plot)
 			total += machineIncome(plot, machine)
 		end
 	end
-	owner:SetAttribute("IncomePerSecond", total)
+	owner:SetAttribute("IncomePerSecond", total * speedOf(plot))
 end
 
 -- Cập nhật chữ trên máy tạm: tên, cấp, $/giây
@@ -227,6 +260,17 @@ local function refreshMachineLabel(plot: Plot, machine: Machines.Machine)
 	end
 	local level = DataService.getLevel(owner, machine.id)
 	label.Text = `{machine.displayName} (cấp {level})\n{Format.money(machineIncome(plot, machine))}/giây`
+end
+
+-- Tính lại thu nhập hiển thị và chữ trên máy (khi có pass mới, hết tăng tốc...)
+function TycoonService.refreshIncome(plot: Plot)
+	for id in plot.activeMachines do
+		local machine = Machines.get(id)
+		if machine then
+			refreshMachineLabel(plot, machine)
+		end
+	end
+	publishIncome(plot)
 end
 
 -- Gọi sau khi nâng cấp máy: cập nhật chữ trên máy và tổng thu nhập
@@ -344,7 +388,7 @@ function TycoonService.startPlot(plot: Plot, unlockAll: boolean)
 		end
 	end
 	for _, machine in Machines.List do
-		if unlockAll or DataService.owns(owner, machine.id) then
+		if unlockAll or IncomeService.hasMachine(owner, machine) then
 			TycoonService.activateMachine(plot, machine.id)
 		end
 	end
@@ -363,6 +407,8 @@ function TycoonService.resetPlot(plot: Plot)
 		plot.activeBuilds[id] = nil
 	end
 	plot.cupsFolder:ClearAllChildren()
+	plot.bank = 0
+	updateBankLabel(plot)
 end
 
 -- Gắn băng chuyền và quầy thu tiền cho một lô (gọi một lần khi tạo lô)
@@ -372,12 +418,60 @@ function TycoonService.setupPlot(plot: Plot)
 	conveyor.AssemblyLinearVelocity = conveyor.CFrame.RightVector * PlotsConfig.Conveyor.Speed
 
 	plot.parts.collector.Touched:Connect(onCollectorTouched)
+
+	plot.collectPad.Touched:Connect(function(hit)
+		local character = hit.Parent
+		local player = character and Players:GetPlayerFromCharacter(character)
+		if player and player == plot.owner then
+			TycoonService.depositBank(plot)
+		end
+	end)
+end
+
+-- Ô thu tiền cạnh quầy: hiện số tiền đang chờ
+local function createCollectPad(parts: PlotBuilder.PlotParts): (BasePart, TextLabel)
+	local existing = parts.model:FindFirstChild("CollectPad")
+	local pad: BasePart
+	if existing and existing:IsA("BasePart") then
+		pad = existing
+	else
+		local part = Instance.new("Part")
+		part.Name = "CollectPad"
+		part.Anchored = true
+		part.CanCollide = false
+		part.Size = Vector3.new(5, 0.4, 5)
+		part.CFrame = parts.origin
+			* CFrame.new(PlotsConfig.Conveyor.Finish + 3, 0.2, PlotsConfig.Conveyor.Z + 9)
+		part.Material = Enum.Material.Neon
+		part.Color = Color3.fromRGB(255, 205, 60)
+		part.Parent = parts.model
+		pad = part
+	end
+
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "BankGui"
+	gui.Size = UDim2.fromOffset(200, 60)
+	gui.StudsOffset = Vector3.new(0, 3, 0)
+	gui.MaxDistance = 80
+	gui.LightInfluence = 0
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.FredokaOne
+	label.TextScaled = true
+	label.TextColor3 = Color3.fromRGB(255, 240, 150)
+	label.TextStrokeTransparency = 0.3
+	label.Parent = gui
+	gui.Parent = pad
+	return pad, label
 end
 
 function TycoonService.newPlot(index: number, parts: PlotBuilder.PlotParts): Plot
 	local cupsFolder = Instance.new("Folder")
 	cupsFolder.Name = "Cups"
 	cupsFolder.Parent = parts.model
+
+	local collectPad, bankLabel = createCollectPad(parts)
 
 	local plot: Plot = {
 		index = index,
@@ -388,7 +482,11 @@ function TycoonService.newPlot(index: number, parts: PlotBuilder.PlotParts): Plo
 		activeBuilds = {},
 		cupCount = 0,
 		cupsFolder = cupsFolder,
+		bank = 0,
+		bankLabel = bankLabel,
+		collectPad = collectPad,
 	}
+	updateBankLabel(plot)
 	TycoonService.setupPlot(plot)
 	return plot
 end

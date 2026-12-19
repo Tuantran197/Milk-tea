@@ -17,6 +17,12 @@ local Economy = {
 	-- Rebirth: cần 250.000 $, mỗi lần cộng 0,5 vào hệ số nhân tiền
 	RebirthCost = 250000,
 	RebirthBonus = 0.5,
+
+	-- Thu nhập offline (ĐOÁN, bản thiết kế chỉ ghi "một phần tiền"):
+	-- nhận 20% thu nhập trong lúc vắng mặt, tối đa 8 giờ, vắng dưới 1 phút thì không tính
+	OfflineRate = 0.2,
+	OfflineMaxSeconds = 8 * 60 * 60,
+	OfflineMinSeconds = 60,
 }
 
 -- Giá nâng máy từ cấp level lên level + 1

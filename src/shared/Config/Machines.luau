@@ -17,6 +17,8 @@ export type Machine = {
 	dropInterval: number,
 	requires: string?,
 	color: Color3,
+	-- Chỉ người có Game Pass VIP mới có (miễn phí, không cần mua)
+	vipOnly: boolean?,
 }
 
 local Machines: { Machine } = {
@@ -74,6 +76,17 @@ local Machines: { Machine } = {
 		dropInterval = 3,
 		requires = "CheeseFoam",
 		color = Color3.fromRGB(255, 200, 40),
+	},
+	{
+		id = "RoyalTea",
+		displayName = "Máy Trà Sữa Hoàng Gia (VIP)",
+		price = 0,
+		-- ĐOÁN: gấp 5 xe đẩy, đủ thấy khác biệt lúc đầu mà không phá cân bằng về sau
+		incomePerSecond = 10,
+		dropInterval = 2,
+		requires = nil,
+		color = Color3.fromRGB(150, 60, 200),
+		vipOnly = true,
 	},
 }
 

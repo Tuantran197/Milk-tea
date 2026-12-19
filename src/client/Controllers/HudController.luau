@@ -69,7 +69,16 @@ function HudController.init(player: Player, playerGui: PlayerGui)
 	local function readIncome()
 		local value = player:GetAttribute("IncomePerSecond")
 		local income = if type(value) == "number" then value else 0
-		incomeLabel.Text = `+{Format.money(income)}/giây`
+		local text = `+{Format.money(income)}/giây`
+		-- Nhân viên tăng tốc còn hiệu lực: hiện đồng hồ đếm ngược
+		local boostUntil = player:GetAttribute("SpeedBoostUntil")
+		if type(boostUntil) == "number" then
+			local left = math.floor(boostUntil - workspace:GetServerTimeNow())
+			if left > 0 then
+				text ..= string.format("  ⚡%d:%02d", left // 60, left % 60)
+			end
+		end
+		incomeLabel.Text = text
 	end
 
 	player:GetAttributeChangedSignal("Money"):Connect(readMoney)
@@ -77,6 +86,14 @@ function HudController.init(player: Player, playerGui: PlayerGui)
 	readMoney()
 	readIncome()
 	shown = target
+
+	-- Đồng hồ tăng tốc chạy mỗi giây
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			readIncome()
+		end
+	end)
 
 	RunService.RenderStepped:Connect(function(dt)
 		if shown ~= target then

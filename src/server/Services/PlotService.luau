@@ -7,6 +7,7 @@ local PlotsConfig = require(ReplicatedStorage.Shared.Config.Plots)
 local Settings = require(ReplicatedStorage.Shared.Config.Settings)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local BuyPadService = require(script.Parent.BuyPadService)
+local PassService = require(script.Parent.PassService)
 local PlotBuilder = require(script.Parent.PlotBuilder)
 local TycoonService = require(script.Parent.TycoonService)
 
@@ -17,6 +18,24 @@ local plotByPlayer: { [Player]: TycoonService.Plot } = {}
 local characterConnections: { [Player]: RBXScriptConnection } = {}
 
 local EMPTY_SIGN_TEXT = "Lô trống"
+local NORMAL_SIGN_COLOR = Color3.new(1, 1, 1)
+local VIP_SIGN_COLOR = Color3.fromRGB(255, 210, 60)
+
+-- Biển tên: chủ quán VIP có biển vàng
+local function updateSign(plot: TycoonService.Plot)
+	local label = plot.parts.ownerLabel
+	local owner = plot.owner
+	if not owner then
+		label.Text = EMPTY_SIGN_TEXT
+		label.TextColor3 = NORMAL_SIGN_COLOR
+	elseif PassService.has(owner, "VIP") then
+		label.Text = `⭐ Quán VIP của {owner.DisplayName} ⭐`
+		label.TextColor3 = VIP_SIGN_COLOR
+	else
+		label.Text = `Quán của {owner.DisplayName}`
+		label.TextColor3 = NORMAL_SIGN_COLOR
+	end
+end
 
 local function teleportToPlot(character: Model, plot: TycoonService.Plot)
 	-- Đợi nhân vật vào Workspace hẳn rồi mới dời chỗ
@@ -54,7 +73,7 @@ function PlotService.assign(player: Player)
 	plot.owner = player
 	plotByPlayer[player] = plot
 	player:SetAttribute("PlotIndex", plot.index)
-	plot.parts.ownerLabel.Text = `Quán của {player.DisplayName}`
+	updateSign(plot)
 
 	TycoonService.startPlot(plot, Settings.isDebugUnlockAll())
 	BuyPadService.refresh(plot)
@@ -81,9 +100,23 @@ function PlotService.release(player: Player)
 		characterConnections[player] = nil
 	end
 
+	-- Tiền còn ở ô thu tiền thì cộng vào ví trước khi dọn lô
+	TycoonService.depositBank(plot)
 	TycoonService.resetPlot(plot)
 	plot.owner = nil
-	plot.parts.ownerLabel.Text = EMPTY_SIGN_TEXT
+	updateSign(plot)
+	BuyPadService.refresh(plot)
+end
+
+-- Bật thêm món mới có (ví dụ máy VIP sau khi mua pass) và tính lại thu nhập
+function PlotService.refreshPlayer(player: Player)
+	local plot = plotByPlayer[player]
+	if not plot then
+		return
+	end
+	updateSign(plot)
+	TycoonService.startPlot(plot, Settings.isDebugUnlockAll())
+	TycoonService.refreshIncome(plot)
 	BuyPadService.refresh(plot)
 end
 
@@ -113,6 +146,18 @@ function PlotService.init()
 		BuyPadService.setupPlot(plot)
 		plots[index] = plot
 	end
+
+	-- Cập nhật thu nhập hiển thị định kỳ (ví dụ khi "Nhân viên tăng tốc" hết hạn)
+	task.spawn(function()
+		while true do
+			task.wait(5)
+			for _, plot in plots do
+				if plot.owner then
+					TycoonService.refreshIncome(plot)
+				end
+			end
+		end
+	end)
 end
 
 -- Dùng trong test: số lô đang trống
